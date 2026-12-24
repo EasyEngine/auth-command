@@ -31,11 +31,19 @@ Feature: Global HTTP auth and global IP whitelist
     And a GET request to "http://{PUBLIC_IP}/" with Host "bh-auth-command-8.test" as user "bh-g1" with password "bh-g1-pass" should return 200
     And a GET request to "http://{PUBLIC_IP}/" with Host "bh-auth-command-9.test" as user "bh-g1" with password "bh-g1-pass" should return 200
 
-  Scenario: The frontend subnet bypasses global auth
+  Scenario: The global whitelist lets the frontend subnet through but not its gateway
     Given the frontend subnet is globally whitelisted
     When I run "bin/ee auth create global --user=bh-g1 --pass=bh-g1-pass"
     Then the command should succeed
-    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" should return 200
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain:
+      """
+      satisfy any;
+      deny {FRONTEND_GATEWAY};
+      allow {FRONTEND_SUBNET_IP};
+      """
+    And a GET request from the frontend network with Host "bh-auth-command-8.test" should return 200
+    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" should return 401
+    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" as user "bh-g1" with password "bh-g1-pass" should return 200
 
   Scenario: Global create without flags generates the credentials
     When I run "bin/ee auth create global"
@@ -316,14 +324,14 @@ Feature: Global HTTP auth and global IP whitelist
     And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-9.test_acl" should contain the line "allow 192.0.2.201;" exactly 1 times
     And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-9.test_acl" should contain the line "allow 192.0.2.1;" exactly 1 times
 
-  Scenario: Deleting the whole global whitelist removes default_acl and the frontend bypass
+  Scenario: Deleting the whole global whitelist removes default_acl
     Given I run "bin/ee auth create global --user=bh-g1 --pass=bh-g1-pass"
     When I run "bin/ee auth delete global --ip"
     Then the command should succeed
     And the auth_ips table should not contain a row with:
       | site_url | default |
     And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should not exist
-    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" should return 401
+    And a GET request from the frontend network with Host "bh-auth-command-8.test" should return 401
     When I run "bin/ee auth list global --ip --format=json"
     Then the JSON output should have 0 items
 
@@ -334,6 +342,7 @@ Feature: Global HTTP auth and global IP whitelist
     And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain:
       """
       satisfy any;
+      deny {FRONTEND_GATEWAY};
       allow 192.0.2.200;
       allow 192.0.2.201;
       deny all;

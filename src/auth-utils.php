@@ -499,6 +499,73 @@ function generate_site_whitelist( string $site_url, $site_data = null, array $ex
 }
 
 /**
+ * Gets the gateway addresses of the frontend network.
+ *
+ * Connections from the host reach nginx-proxy from the gateway, so it never identifies a client and has to log in.
+ *
+ * @return array
+ * @throws \Exception When no gateway can be determined, so no ACL file is written without its `deny` line.
+ */
+function get_frontend_gateways(): array {
+
+	static $gateways = null;
+	if ( null !== $gateways ) {
+		return $gateways;
+	}
+
+	$format  = '{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}} {{end}}';
+	$inspect = EE::launch( sprintf( 'docker network inspect %s --format %s', GLOBAL_FRONTEND_NETWORK, escapeshellarg( $format ) ) );
+	$configs = preg_split( '/\s+/', trim( $inspect->stdout ), -1, PREG_SPLIT_NO_EMPTY );
+	if ( 0 !== $inspect->return_code ) {
+		// Before the network exists, the subnet Docker will create it with.
+		$configs = [ Option::get( 'frontend_subnet_ip' ) . '|' ];
+	}
+
+	$found = [];
+	foreach ( $configs as $config ) {
+		list( $subnet, $gateway ) = array_pad( explode( '|', $config, 2 ), 2, '' );
+		// Docker before 29 doesn't report a gateway it picked itself: the first address of the subnet.
+		$gateway = '' === $gateway ? get_subnet_first_host( $subnet ) : $gateway;
+		if ( false !== filter_var( $gateway, FILTER_VALIDATE_IP ) ) {
+			$found[] = $gateway;
+		}
+	}
+
+	if ( empty( $found ) ) {
+		throw new \Exception( 'Could not determine the gateway of ' . GLOBAL_FRONTEND_NETWORK . '.' );
+	}
+
+	$gateways = $found;
+
+	return $gateways;
+}
+
+/**
+ * Gets the first host address of an IPv4 or IPv6 subnet, as Docker picks it for a gateway.
+ *
+ * @param string $subnet Subnet in CIDR notation.
+ *
+ * @return string The address, or '' when $subnet is no subnet.
+ */
+function get_subnet_first_host( string $subnet ): string {
+
+	$parts = explode( '/', $subnet );
+	if ( 2 !== count( $parts ) || false === filter_var( $parts[0], FILTER_VALIDATE_IP ) ) {
+		return '';
+	}
+
+	$binary = inet_pton( $parts[0] );
+	$last   = strlen( $binary ) - 1;
+	// A network address ends in a zero byte unless its prefix leaves no room for hosts.
+	if ( "\0" !== $binary[ $last ] ) {
+		return '';
+	}
+	$binary[ $last ] = "\1";
+
+	return inet_ntop( $binary );
+}
+
+/**
  * Function to put list of ip's into a file.
  *
  * @param string $file Path of file to write ip's in.
@@ -511,6 +578,10 @@ function put_ips_to_file( string $file, array $ips ) {
 	}
 
 	$file_content = 'satisfy any;' . PHP_EOL;
+	// nginx applies the first match, so this comes before any `allow` that covers the gateway.
+	foreach ( get_frontend_gateways() as $gateway ) {
+		$file_content .= "deny $gateway;" . PHP_EOL;
+	}
 	foreach ( $ips as $ip ) {
 		$file_content .= "allow $ip;" . PHP_EOL;
 	}

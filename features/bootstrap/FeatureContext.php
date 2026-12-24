@@ -872,7 +872,7 @@ class FeatureContext implements Context
 	{
 		$subnet = self::frontend_subnet_ip();
 		if ( ! self::db_rows( "SELECT id FROM auth_ips WHERE site_url = 'default' AND ip = ?", [ $subnet ] ) ) {
-			throw new Exception( "The frontend subnet $subnet is not in the global whitelist; requests to 127.0.0.1 would not bypass auth." );
+			throw new Exception( "The frontend subnet $subnet is not in the global whitelist; the scenario's whitelist checks would not apply." );
 		}
 	}
 
@@ -1075,6 +1075,16 @@ class FeatureContext implements Context
 	}
 
 	/**
+	 * Sent from inside nginx-proxy to its own frontend network address, so it comes from inside the frontend subnet.
+	 *
+	 * @Then a GET request from the frontend network with Host :host should return :code
+	 */
+	public function aGetRequestFromTheFrontendNetworkShouldReturn($host, $code)
+	{
+		$this->assert_http_status( 'http://global-nginx-proxy/', $host, null, null, null, $code, self::HTTP_SETTLE_SECONDS, 'docker exec ' . EE_PROXY_TYPE . ' ' );
+	}
+
+	/**
 	 * @When I wait until a GET request to :url with Host :host returns :code up to :seconds seconds
 	 */
 	public function iWaitUntilAGetRequestReturns($url, $host, $code, $seconds)
@@ -1141,6 +1151,48 @@ class FeatureContext implements Context
 		}
 		if ( false === file_put_contents( EE_ROOT_DIR . '/services/nginx-proxy/vhost.d/' . $site . '_acl', $content . 'deny all;' ) ) {
 			throw new Exception( "Could not write the _acl file of $site." );
+		}
+	}
+
+	/**
+	 * Removes the frontend gateway `deny` line from every `_acl` file and reloads the proxy.
+	 *
+	 * @Given the ACL files are as an older auth-command wrote them
+	 */
+	public function theAclFilesAreAsAnOlderAuthCommandWroteThem()
+	{
+		$line = 'deny ' . $this->variable( 'FRONTEND_GATEWAY' ) . ';' . PHP_EOL;
+		foreach ( glob( EE_ROOT_DIR . '/services/nginx-proxy/vhost.d/*_acl' ) as $file ) {
+			if ( false === file_put_contents( $file, str_replace( $line, '', file_get_contents( $file ) ) ) ) {
+				throw new Exception( "Could not rewrite $file." );
+			}
+		}
+		$reload = EE::launch( 'docker exec ' . EE_PROXY_TYPE . ' nginx -s reload' );
+		if ( 0 !== $reload->return_code ) {
+			throw new Exception( 'nginx-proxy reload failed: ' . $reload->stderr );
+		}
+	}
+
+	/** @var int|null Size of ee.log when the scenario noted it. */
+	private $log_offset;
+
+	/**
+	 * @Given I note the size of ee.log
+	 */
+	public function iNoteTheSizeOfEeLog()
+	{
+		clearstatcache();
+		$this->log_offset = (int) @filesize( EE_ROOT_DIR . '/logs/ee.log' );
+	}
+
+	/**
+	 * @Then ee.log since the note should contain :text
+	 */
+	public function eeLogSinceTheNoteShouldContain($text)
+	{
+		$log = (string) file_get_contents( EE_ROOT_DIR . '/logs/ee.log', false, null, (int) $this->log_offset );
+		if ( false === strpos( $log, $text ) ) {
+			throw new Exception( "ee.log since the note doesn't contain '$text'. Last 2000 bytes:\n" . substr( $log, -2000 ) );
 		}
 	}
 
@@ -1414,6 +1466,9 @@ class FeatureContext implements Context
 			case 'FRONTEND_SUBNET_IP':
 				$value = self::frontend_subnet_ip();
 				break;
+			case 'FRONTEND_GATEWAY':
+				$value = self::frontend_gateway();
+				break;
 			default:
 				return null;
 		}
@@ -1557,6 +1612,26 @@ class FeatureContext implements Context
 		return $rows ? $rows[0] : null;
 	}
 
+	/**
+	 * The IPv4 gateway of the frontend network, found like get_frontend_gateways() does: Docker before 29 reports no gateway it picked itself.
+	 */
+	private static function frontend_gateway()
+	{
+		$out   = EE::launch( "docker network inspect ee-global-frontend-network --format '{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}} {{end}}'" )->stdout;
+		$found = [];
+		foreach ( preg_split( '/\s+/', trim( $out ), -1, PREG_SPLIT_NO_EMPTY ) as $config ) {
+			list( $subnet, $gateway ) = array_pad( explode( '|', $config, 2 ), 2, '' );
+			$network = ip2long( strtok( $subnet, '/' ) );
+			$found[] = '' === $gateway && false !== $network ? long2ip( $network + 1 ) : $gateway;
+		}
+		$ipv4 = array_values( array_filter( $found, function ( $ip ) { return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ); } ) );
+		if ( ! $ipv4 ) {
+			throw new Exception( "Could not determine the frontend network gateway from: $out" );
+		}
+
+		return $ipv4[0];
+	}
+
 	private static function frontend_subnet_ip()
 	{
 		$rows = self::db_rows( "SELECT value FROM options WHERE \"key\" = 'frontend_subnet_ip'" );
@@ -1637,7 +1712,7 @@ class FeatureContext implements Context
 		return $text;
 	}
 
-	private function assert_http_status($url, $host, $resolve_ip, $user, $pass, $code, $timeout = self::HTTP_SETTLE_SECONDS)
+	private function assert_http_status($url, $host, $resolve_ip, $user, $pass, $code, $timeout = self::HTTP_SETTLE_SECONDS, $prefix = '')
 	{
 		$url  = $this->replace_variables( $url );
 		$args = [ '-sS', '-k', '--max-time', '15', '-o', '-', '-w', '\n%{http_code}' ];
@@ -1656,7 +1731,7 @@ class FeatureContext implements Context
 			$args[] = $this->replace_variables( $user ) . ':' . $this->replace_variables( $pass );
 		}
 		$args[]  = $url;
-		$command = 'curl ' . implode( ' ', array_map( 'escapeshellarg', $args ) );
+		$command = $prefix . 'curl ' . implode( ' ', array_map( 'escapeshellarg', $args ) );
 		$secrets = [];
 		if ( null !== $user ) {
 			$credential = $this->replace_variables( $user ) . ':' . $this->replace_variables( $pass );

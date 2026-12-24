@@ -1,7 +1,7 @@
 Feature: Site-scoped HTTP auth users
   `ee auth create|update|delete|list <site>` without --ip: DB rows in auth_users, the per-site
   htpasswd file in the global nginx-proxy, and the effect on HTTP requests. Requests go to the
-  host's public IP with a Host header, because 127.0.0.1 arrives as the whitelisted frontend subnet.
+  host's public IP with a Host header; 127.0.0.1 arrives from the frontend network gateway.
 
   Background:
     Given global http auth is not enabled
@@ -40,11 +40,13 @@ Feature: Site-scoped HTTP auth users
     And a GET request to "http://{PUBLIC_IP}/" with Host "bh-auth-command-1.test" as user "bh-u1" with password "wrong" should return 401
     And a GET request to "http://{PUBLIC_IP}/" with Host "bh-auth-command-1.test" as user "nobody" with password "bh-p1-secret" should return 401
 
-  Scenario: Requests from the whitelisted frontend subnet bypass site auth
+  Scenario: The whitelisted frontend subnet skips site auth, its gateway does not
     Given the frontend subnet is globally whitelisted
     When I run "bin/ee auth create bh-auth-command-1.test --user=bh-u1 --pass=bh-p1-secret"
     Then the command should succeed
-    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-1.test" should return 200
+    And a GET request from the frontend network with Host "bh-auth-command-1.test" should return 200
+    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-1.test" should return 401
+    And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-1.test" as user "bh-u1" with password "bh-p1-secret" should return 200
     And a GET request to "http://{PUBLIC_IP}/" with Host "bh-auth-command-1.test" should return 401
 
   Scenario: Create auth without flags generates an ee-XXXXXX user and an 18 character password
