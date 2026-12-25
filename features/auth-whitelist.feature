@@ -322,12 +322,7 @@ Feature: Site-scoped IP whitelists
     And I run "bin/ee auth create bh-auth-command-3.test --user=bh-u1 --pass=bh-p1"
     When I run "bin/ee auth create bh-auth-command-3.test --ip=192.0.2.1"
     Then the command should succeed
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-3.test_acl" should contain:
-      """
-      satisfy any;
-      deny {FRONTEND_GATEWAY};
-      allow
-      """
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-3.test_acl" should deny the frontend gateways before its first allow
     And a GET request from the frontend network with Host "bh-auth-command-3.test" should return 200
     And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-3.test" should return 401
     And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-3.test" as user "bh-u1" with password "bh-p1" should return 200

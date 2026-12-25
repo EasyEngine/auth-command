@@ -984,6 +984,28 @@ class FeatureContext implements Context
 		}
 	}
 
+	/**
+	 * Each frontend network gateway has exactly one `deny` line, and it comes before the first `allow` line.
+	 *
+	 * @Then the file :path should deny the frontend gateways before its first allow
+	 */
+	public function theFileShouldDenyTheFrontendGatewaysBeforeItsFirstAllow($path)
+	{
+		$path    = $this->replace_variables( $path );
+		$content = self::read_file( $path );
+		$lines   = array_map( 'trim', preg_split( '/\R/', $content ) );
+		$allows  = array_keys( preg_grep( '/^allow\s/', $lines ) );
+		if ( ! $allows ) {
+			throw new Exception( "No allow line in $path. Content:\n$content" );
+		}
+		foreach ( self::frontend_gateways() as $gateway ) {
+			$at = array_keys( $lines, "deny $gateway;", true );
+			if ( 1 !== count( $at ) || $at[0] > $allows[0] ) {
+				throw new Exception( "Expected one 'deny $gateway;' line before the first allow in $path. Content:\n$content" );
+			}
+		}
+	}
+
 	/* ------------------------------ htpasswd ----------------------------- */
 
 	/**
@@ -1613,20 +1635,38 @@ class FeatureContext implements Context
 	}
 
 	/**
-	 * The IPv4 gateway of the frontend network, found like get_frontend_gateways() does: Docker before 29 reports no gateway it picked itself.
+	 * The gateways of the frontend network, found like get_frontend_gateways() does: Docker before 29 reports no gateway it picked itself.
 	 */
-	private static function frontend_gateway()
+	private static function frontend_gateways()
 	{
 		$out   = EE::launch( "docker network inspect ee-global-frontend-network --format '{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}} {{end}}'" )->stdout;
 		$found = [];
 		foreach ( preg_split( '/\s+/', trim( $out ), -1, PREG_SPLIT_NO_EMPTY ) as $config ) {
 			list( $subnet, $gateway ) = array_pad( explode( '|', $config, 2 ), 2, '' );
-			$network = ip2long( strtok( $subnet, '/' ) );
-			$found[] = '' === $gateway && false !== $network ? long2ip( $network + 1 ) : $gateway;
+			$network = @inet_pton( strtok( $subnet, '/' ) );
+			if ( '' === $gateway && false !== $network ) {
+				$network[ strlen( $network ) - 1 ] = chr( ord( $network[ strlen( $network ) - 1 ] ) + 1 );
+				$gateway = inet_ntop( $network );
+			}
+			if ( false !== filter_var( $gateway, FILTER_VALIDATE_IP ) ) {
+				$found[] = $gateway;
+			}
 		}
-		$ipv4 = array_values( array_filter( $found, function ( $ip ) { return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ); } ) );
-		if ( ! $ipv4 ) {
+		if ( ! $found ) {
 			throw new Exception( "Could not determine the frontend network gateway from: $out" );
+		}
+
+		return $found;
+	}
+
+	/**
+	 * The first IPv4 gateway of the frontend network.
+	 */
+	private static function frontend_gateway()
+	{
+		$ipv4 = array_values( array_filter( self::frontend_gateways(), function ( $ip ) { return false !== filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 ); } ) );
+		if ( ! $ipv4 ) {
+			throw new Exception( 'The frontend network has no IPv4 gateway.' );
 		}
 
 		return $ipv4[0];

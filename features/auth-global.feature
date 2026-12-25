@@ -35,12 +35,8 @@ Feature: Global HTTP auth and global IP whitelist
     Given the frontend subnet is globally whitelisted
     When I run "bin/ee auth create global --user=bh-g1 --pass=bh-g1-pass"
     Then the command should succeed
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain:
-      """
-      satisfy any;
-      deny {FRONTEND_GATEWAY};
-      allow {FRONTEND_SUBNET_IP};
-      """
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should deny the frontend gateways before its first allow
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain the line "allow {FRONTEND_SUBNET_IP};" exactly 1 times
     And a GET request from the frontend network with Host "bh-auth-command-8.test" should return 200
     And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" should return 401
     And a GET request to "http://127.0.0.1/" with Host "bh-auth-command-8.test" as user "bh-g1" with password "bh-g1-pass" should return 200
@@ -339,10 +335,10 @@ Feature: Global HTTP auth and global IP whitelist
     Given I run "bin/ee auth delete global --ip"
     When I run "bin/ee auth create global --ip=192.0.2.200,192.0.2.201"
     Then the command should succeed
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain the line "satisfy any;" exactly 1 times
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should deny the frontend gateways before its first allow
     And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain:
       """
-      satisfy any;
-      deny {FRONTEND_GATEWAY};
       allow 192.0.2.200;
       allow 192.0.2.201;
       deny all;

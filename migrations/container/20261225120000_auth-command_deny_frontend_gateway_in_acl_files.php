@@ -15,6 +15,11 @@ class DenyFrontendGatewayInAclFiles extends Base {
 	 */
 	private $changed = [];
 
+	/**
+	 * Start of a directive: at a line start or after a `;`, outside a comment; \K puts the match offset there.
+	 */
+	const DIRECTIVE = '^(?:[^#\n]*?;[ \t]*)??\K[ \t]*';
+
 	public function __construct() {
 
 		parent::__construct();
@@ -90,7 +95,7 @@ class DenyFrontendGatewayInAclFiles extends Base {
 	}
 
 	/**
-	 * Inserts the gateway `deny` lines missing before the first `allow` line, right in front of it.
+	 * Inserts the gateway `deny` lines missing before the first `allow` directive, right in front of it.
 	 *
 	 * @param string $file     ACL file.
 	 * @param array  $gateways Gateway addresses.
@@ -104,7 +109,7 @@ class DenyFrontendGatewayInAclFiles extends Base {
 			throw new \Exception( "Could not read $file" );
 		}
 
-		if ( ! preg_match( '/^[ \t]*satisfy[ \t]+any[ \t]*;/m', $content ) ) {
+		if ( ! preg_match( '/' . self::DIRECTIVE . 'satisfy[ \t]+any[ \t]*;/m', $content ) ) {
 			// With `satisfy all` the gateway already needs the login; anything else EE didn't write.
 			$deny = 'deny ' . implode( ';` and `deny ', $gateways ) . ';';
 			EE::warning( "Left $file unchanged: it has no `satisfy any;` line. If it whitelists addresses, add `$deny` before its `allow` lines." );
@@ -113,14 +118,14 @@ class DenyFrontendGatewayInAclFiles extends Base {
 		}
 
 		// Only a `deny` before the first `allow` takes effect; without an `allow` the gateway isn't let through anyway.
-		if ( ! preg_match( '/^[ \t]*allow[ \t]/m', $content, $allow, PREG_OFFSET_CAPTURE ) ) {
+		if ( ! preg_match( '/' . self::DIRECTIVE . 'allow[ \t]/m', $content, $allow, PREG_OFFSET_CAPTURE ) ) {
 			return;
 		}
 		$before_allow = substr( $content, 0, $allow[0][1] );
 		$missing      = array_filter(
 			$gateways,
 			function ( $gateway ) use ( $before_allow ) {
-				return ! preg_match( '/^[ \t]*deny[ \t]+' . preg_quote( $gateway, '/' ) . '[ \t]*;/m', $before_allow );
+				return ! preg_match( '/' . self::DIRECTIVE . 'deny[ \t]+' . preg_quote( $gateway, '/' ) . '[ \t]*;/m', $before_allow );
 			}
 		);
 		if ( empty( $missing ) ) {
@@ -129,8 +134,8 @@ class DenyFrontendGatewayInAclFiles extends Base {
 
 		$deny = 'deny ' . implode( ";\ndeny ", $missing ) . ";\n";
 
-		$this->changed[ $file ] = $content;
 		$this->fs->dumpFile( $file, $before_allow . $deny . substr( $content, $allow[0][1] ) );
+		$this->changed[ $file ] = $content;
 	}
 
 	/**
@@ -145,7 +150,7 @@ class DenyFrontendGatewayInAclFiles extends Base {
 	}
 
 	/**
-	 * @return bool|null Whether the reload ran, null when nginx-proxy isn't running (it reads the files when it starts).
+	 * @return bool|null Whether the reload succeeded, null when nginx-proxy isn't running (it reads the files when it starts).
 	 */
 	private function reload_proxy() {
 
@@ -153,6 +158,8 @@ class DenyFrontendGatewayInAclFiles extends Base {
 			return null;
 		}
 
-		return false !== \EE\Site\Utils\reload_global_nginx_proxy();
+		$reload = \EE\Site\Utils\reload_global_nginx_proxy();
+
+		return false !== $reload && 0 === $reload->return_code;
 	}
 }

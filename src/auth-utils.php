@@ -517,7 +517,10 @@ function get_frontend_gateways(): array {
 	$inspect = EE::launch( sprintf( 'docker network inspect %s --format %s', GLOBAL_FRONTEND_NETWORK, escapeshellarg( $format ) ) );
 	$configs = preg_split( '/\s+/', trim( $inspect->stdout ), -1, PREG_SPLIT_NO_EMPTY );
 	if ( 0 !== $inspect->return_code ) {
-		// Before the network exists, the subnet Docker will create it with.
+		// Only a missing network may fall back to the subnet Docker will create it with; it may use another gateway.
+		if ( ! preg_match( '/no such network|not found/i', $inspect->stderr ) ) {
+			throw new \Exception( 'Could not inspect ' . GLOBAL_FRONTEND_NETWORK . ': ' . trim( $inspect->stderr ) );
+		}
 		$configs = [ Option::get( 'frontend_subnet_ip' ) . '|' ];
 	}
 
@@ -550,17 +553,28 @@ function get_frontend_gateways(): array {
 function get_subnet_first_host( string $subnet ): string {
 
 	$parts = explode( '/', $subnet );
-	if ( 2 !== count( $parts ) || false === filter_var( $parts[0], FILTER_VALIDATE_IP ) ) {
+	if ( 2 !== count( $parts ) || false === filter_var( $parts[0], FILTER_VALIDATE_IP ) || ! preg_match( '/^\d+$/', $parts[1] ) ) {
 		return '';
 	}
 
 	$binary = inet_pton( $parts[0] );
-	$last   = strlen( $binary ) - 1;
-	// A network address ends in a zero byte unless its prefix leaves no room for hosts.
-	if ( "\0" !== $binary[ $last ] ) {
+	$prefix = (int) $parts[1];
+	// No room for a network and a host address, as in a /31 or /32.
+	if ( $prefix > strlen( $binary ) * 8 - 2 ) {
 		return '';
 	}
-	$binary[ $last ] = "\1";
+
+	$network = $binary;
+	for ( $i = 0; $i < strlen( $network ); $i++ ) {
+		$keep          = max( 0, min( 8, $prefix - 8 * $i ) );
+		$network[ $i ] = chr( ord( $network[ $i ] ) & ( 0xFF << ( 8 - $keep ) ) & 0xFF );
+	}
+	if ( $network !== $binary ) {
+		return '';
+	}
+	// At least two host bits, so the lowest bit is a host bit.
+	$last            = strlen( $binary ) - 1;
+	$binary[ $last ] = chr( ord( $binary[ $last ] ) | 1 );
 
 	return inet_ntop( $binary );
 }

@@ -84,14 +84,8 @@ Feature: Auth files migration on upgrade
       """
       nginx config test failed
       """
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should contain:
-      """
-      satisfy any;
-      deny {FRONTEND_GATEWAY};
-      allow
-      """
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should contain the line "deny {FRONTEND_GATEWAY};" exactly 1 times
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain the line "deny {FRONTEND_GATEWAY};" exactly 1 times
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should deny the frontend gateways before its first allow
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should deny the frontend gateways before its first allow
     And the migrations table should contain a row with:
       | migration | 20261225120000_auth-command_deny_frontend_gateway_in_acl_files.php |
     And a GET request from the frontend network with Host "bh-auth-command-mig.test" should return 200
@@ -115,14 +109,11 @@ Feature: Auth files migration on upgrade
     Then the command should fail
     And ee.log since the note should contain "Migrated: 20261225120000_auth-command_deny_frontend_gateway_in_acl_files.php"
     And ee.log since the note should contain "Reverting: 20261225120000_auth-command_deny_frontend_gateway_in_acl_files.php"
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should not contain:
-      """
-      deny {FRONTEND_GATEWAY};
-      """
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should contain the line "deny {FRONTEND_GATEWAY};" exactly 0 times
     And the migrations table should not contain a row with:
       | migration | 20261225120000_auth-command_deny_frontend_gateway_in_acl_files.php |
     When Docker Hub is reachable again
     And I run "bin/ee cli info"
     Then the command should succeed
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should contain the line "deny {FRONTEND_GATEWAY};" exactly 1 times
-    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should contain the line "deny {FRONTEND_GATEWAY};" exactly 1 times
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/bh-auth-command-mig.test_acl" should deny the frontend gateways before its first allow
+    And the file "{EE_ROOT_DIR}/services/nginx-proxy/vhost.d/default_acl" should deny the frontend gateways before its first allow
