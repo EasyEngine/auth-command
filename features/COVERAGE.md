@@ -12,8 +12,8 @@ Features (scenario counts include expanded outline examples):
 | `auth-site-lifecycle.feature` | 6 | site delete/recreate/disable/enable, HTTPS |
 | `auth-global.feature` (`@destructive`) | 29 | global users, global whitelist, merge into site files |
 | `auth-admin-tools.feature` (`@destructive`) | 19 | admin-tools auth independent of global auth, `ee admin-tools enable` interplay |
-| `auth-migration.feature` (`@destructive @migration`) | 2 | auth files migration rollback, invalid whitelist entries dropped on upgrade |
-| **Total** | **156** | `@destructive` 50, `@migration` 2, `@admin-tools` 3, `@le` 0, `@remote` 0 |
+| `auth-migration.feature` (`@destructive @migration`) | 4 | auth files migration rollback, invalid whitelist entries dropped on upgrade, frontend gateway line added to existing ACL files (and restored on a failed upgrade) |
+| **Total** | **158** | `@destructive` 52, `@migration` 4, `@admin-tools` 3, `@le` 0, `@remote` 0 |
 
 Tags:
 - `@destructive`: changes the global/admin-tools users or the global whitelist. Before the first step of each such scenario that isn't a "site exists" step (so what `ee site create` initialises in the Background, i.e. admin-tools auth and the frontend-subnet whitelist, is kept) the context snapshots every `auth_users`/`auth_ips` row outside the test sites plus the bytes and modes of `htpasswd/*` and `vhost.d/*_acl`, and saves the snapshot to `/opt/easyengine/.behat-bh-auth-command-auth-snapshot.json` (0600). Afterwards it puts rows and files back exactly (same passwords, files created meanwhile removed) with PDO and the filesystem only, then runs docker-gen, `nginx -t` and `nginx -s reload`, each of which must succeed. The file is deleted only after a successful restore; if it's still there (killed run, failed restore), the next scenario restores it before doing anything else. Scenarios that aren't `@destructive` fail up front if a step runs `ee auth … global`.
@@ -30,7 +30,7 @@ Estimated runtime: about 30 minutes for the whole suite (≈17 site creates, 8 s
 - `ee site create` (Background) adds the admin-tools auth and the frontend-subnet global whitelist when neither global nor admin-tools auth exists; that's normal ee behaviour and isn't undone in non-destructive features.
 - Needs an initialised EE (`/opt/easyengine/db/ee.sqlite`). The site, whitelist and lifecycle features need global auth off ("global http auth is not enabled" fails up front otherwise), because htpasswd/default would make their 401 checks pass vacuously. `{PUBLIC_IP}` must be IPv4.
 - `ee auth list` without `--format` is checked in the tab-separated form ee prints when STDOUT is piped; help output is pinned with `COLUMNS=200 PAGER=cat`.
-- HTTP checks go to the host's public IP (`{PUBLIC_IP}`, from `hostname -I` or `BEHAT_PUBLIC_IP`) with a Host header; `127.0.0.1` checks assert the frontend-subnet bypass. HTTP assertions retry for up to 10 s because nginx reloads are asynchronous.
+- HTTP checks go to the host's public IP (`{PUBLIC_IP}`, from `hostname -I` or `BEHAT_PUBLIC_IP`) with a Host header; `127.0.0.1` arrives from the frontend network gateway, which always has to log in, and "from the frontend network" requests are sent from inside nginx-proxy, i.e. from inside the whitelisted subnet. HTTP assertions retry for up to 10 s because nginx reloads are asynchronous.
 - Test IPs come from 192.0.2.0/24, 198.51.100.0/24 and 2001:db8::/32, except `{PUBLIC_IP}` for real bypass checks.
 
 ## Inventory
@@ -95,7 +95,7 @@ Coverage estimate: 54 of 60 inventory items covered (90%). The gaps are items 55
 | 42 | uniqueness rules (same site, global vs site, same name on two sites) | site: "Creating the same user twice…", "The same user name can exist on two different sites…"; global: "A global user name cannot reuse…", "A site user name cannot reuse…" |
 | 43 | HTTP: 401 without/wrong creds, 200 with creds, per-site isolation | site: "Create auth with an explicit user…", "Auth on one site does not protect another site" |
 | 44 | HTTP: whitelisted IP / CIDR bypass, removal restores prompt | whitelist: "A whitelisted IP bypasses site auth…", "A whitelisted CIDR range…"; global: "A globally whitelisted client…", "A site whitelist only bypasses global auth on that site" |
-| 45 | HTTP: frontend subnet (127.0.0.1) bypass for site, site-with-own-acl and global auth; lost after deleting the global whitelist | site: "Requests from the whitelisted frontend subnet…"; whitelist: "A site with its own whitelist still lets the frontend subnet through"; global: "The frontend subnet bypasses global auth", "Deleting the whole global whitelist…" |
+| 45 | HTTP: the frontend subnet skips site, site-with-own-acl and global auth while its gateway (127.0.0.1) still has to log in; lost after deleting the global whitelist | site: "The whitelisted frontend subnet skips site auth, its gateway does not"; whitelist: "A site with its own whitelist still lets the frontend subnet through but not its gateway"; global: "The global whitelist lets the frontend subnet through but not its gateway", "Deleting the whole global whitelist removes default_acl" |
 | 46 | whitelist alone doesn't restrict access | whitelist: "A whitelist without auth does not restrict access" |
 | 47 | HTTPS vhost protected too | lifecycle: "Auth also protects the HTTPS vhost" |
 | 48 | proxy reload, `nginx -t` stays green | site/whitelist/global: `STDERR should not contain "nginx config test failed"`; usage: "The global nginx-proxy stays up…" |
